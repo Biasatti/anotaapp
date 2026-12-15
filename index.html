@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="es-AR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#17161a">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="description" content="Anotá tus gastos con la voz. Sin cuentas ni vueltas.">
+<link rel="manifest" href="./manifest.webmanifest">
+<link rel="icon" href="./icons/icon-192.png">
+<link rel="apple-touch-icon" href="./icons/apple-touch-icon.png">
+<link rel="stylesheet" href="./style.css?v=2">
+<script src="./parser.js?v=2" defer></script>
+<script src="./app.js?v=2" defer></script>
+<title>Anotá | Gastos por voz</title>
+</head>
+<body>
+<main class="home">
+  <div class="art" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+  <header class="mast">
+    <a class="brand" href="./" aria-label="Inicio de Anotá">ANOTÁ<span>✳</span></a>
+    <button class="icon" id="aboutButton" type="button" aria-label="Ayuda y respaldo">?</button>
+  </header>
+  <section class="stage" aria-labelledby="headline">
+    <p class="kicker"><span></span> REGISTRO DE GASTOS</p>
+    <h1 id="headline">¿En qué<br>gastaste?</h1>
+    <div class="voice-control">
+      <button id="voice" class="voice" aria-label="Empezar a dictar" aria-pressed="false" type="button">
+        <svg class="mic" viewBox="0 0 32 32" fill="none" aria-hidden="true"><rect x="11" y="3.5" width="10" height="17" rx="5"/><path d="M7.5 15.5v.6a8.5 8.5 0 0 0 17 0v-.6M16 24.8v4.7m-4 0h8"/></svg>
+        <span class="stopmark" aria-hidden="true"></span>
+      </button>
+    </div>
+    <p class="voice-label" id="voiceLabel">Tocá para hablar</p>
+    <p class="hint" id="status" role="status">«Gasté 500 en la verdulería y pagué con efectivo»</p>
+    <button class="text-button" id="typeButton" type="button">Prefiero escribir <span aria-hidden="true">↗</span></button>
+  </section>
+  <footer class="teaser">
+    <button id="ledgerButton" type="button" aria-haspopup="dialog">
+      <span class="handle" aria-hidden="true"></span>
+      <span><strong>Tus movimientos</strong><small id="teaserCount">Este mes · 0 movimientos</small></span>
+      <span class="teaser-side"><strong id="teaserTotal">$ 0</strong><span aria-hidden="true">↑</span></span>
+    </button>
+  </footer>
+</main>
+<dialog id="capture" class="panel" aria-labelledby="captureTitle">
+  <div class="panel-inner">
+  <div class="panel-head"><div><p class="eyebrow">NUEVO MOVIMIENTO</p><h2 id="captureTitle">Anotá un movimiento</h2></div><button class="close" type="button" aria-label="Cerrar" data-close>×</button></div>
+  <form id="parseForm">
+    <label for="utterance">Dictá o escribí qué pagaste y cómo</label>
+    <textarea id="utterance" rows="2" maxlength="1000" placeholder="Ej.: Pagué 500 lucas de Visa desde mi cuenta de Santander"></textarea>
+    <p id="fallback" class="note">En iPhone también podés tocar el micrófono del teclado.</p>
+    <button class="secondary" type="submit">Detectar movimientos</button>
+  </form>
+  <p id="parseStatus" class="note" role="status"></p>
+  <form id="saveForm">
+    <div id="drafts"></div>
+    <div class="form-actions"><button class="secondary" id="addRow" type="button">+ Otro movimiento</button><button id="saveButton" class="primary" type="submit">Guardar</button></div>
+  </form>
+  </div>
+</dialog>
+<dialog id="ledger" class="panel" aria-labelledby="ledgerTitle">
+  <div class="panel-inner">
+    <div class="panel-head"><div><p class="eyebrow">TU REGISTRO</p><h2 id="ledgerTitle">Tus movimientos</h2></div><button class="close" type="button" aria-label="Cerrar" data-close>×</button></div>
+    <div class="filters">
+      <label>Período<select id="period"><option value="month">Este mes</option><option value="today">Hoy</option><option value="all">Todo</option></select></label>
+      <label id="categoryFilter">Categoría<select id="filter"><option value="">Todas</option></select></label>
+      <label>Tipo<select id="kindFilter"><option value="">Todos</option><option value="expense">Gastos</option><option value="cardPayment">Pagos de tarjeta</option></select></label>
+    </div>
+    <div class="summary"><p id="summaryLabel">GASTOS · PESOS ARGENTINOS</p><strong id="summaryTotal">$ 0</strong><span id="count"></span><div id="breakdown" class="breakdown"></div><div id="paymentsSummary" class="payments-summary" hidden></div></div>
+    <div id="expenseList"></div>
+    <button class="secondary" type="button" id="csv">Exportar CSV</button>
+  </div>
+</dialog>
+<dialog id="editor" class="panel" aria-labelledby="editorTitle">
+  <div class="panel-inner">
+    <div class="panel-head"><div><p class="eyebrow">TU REGISTRO</p><h2 id="editorTitle">Editar movimiento</h2></div><button class="close" type="button" aria-label="Cerrar" data-close>×</button></div>
+    <form id="editForm"><div id="editFields"></div><label>Fecha<input id="editDate" type="date" required></label>
+    <div class="form-actions"><button class="secondary danger" id="deleteExpense" type="button">Eliminar</button><button class="primary" type="submit">Guardar cambios</button></div></form>
+  </div>
+</dialog>
+<dialog id="about" class="panel" aria-labelledby="aboutTitle">
+  <div class="panel-inner">
+    <div class="panel-head"><div><p class="eyebrow">ANOTÁ ✳</p><h2 id="aboutTitle">Ayuda y respaldo</h2></div><button class="close" type="button" aria-label="Cerrar" data-close>×</button></div>
+    <p>Decí el monto, en qué gastaste y cómo pagaste. Los pagos de tarjeta quedan aparte para no duplicar las compras en el total de gastos. Revisá lo que entendió la app antes de guardar. Si el botón de voz no funciona, usá el micrófono del teclado del iPhone o escribí el gasto.</p>
+    <p>Los movimientos se guardan en este dispositivo y en esta instalación. No hay cuenta ni sincronización. La app no conserva audios; el navegador o el teclado pueden usar su propio servicio para transcribir.</p>
+    <p>Guardá una copia antes de borrar datos o cambiar de teléfono. El CSV es para abrir en una planilla; el respaldo JSON es el que podés restaurar acá.</p>
+    <div class="form-actions"><button id="backup" type="button" class="secondary">Guardar respaldo</button><button id="restore" type="button" class="secondary">Restaurar respaldo</button></div>
+    <input id="importFile" type="file" accept=".json,application/json" hidden>
+    <p id="aboutStatus" role="status" class="note"></p>
+  </div>
+</dialog>
+<div id="toast" class="toast" role="status" hidden></div>
+<template id="fieldsTemplate"><div class="fields">
+<div class="fields-pair"><label>Tipo<select name="kind"><option value="expense">Gasto</option><option value="cardPayment">Pago de tarjeta</option></select></label>
+<label>Monto en ARS<input name="amount" placeholder="8.500" required inputmode="decimal" maxlength="18"></label></div>
+<div class="fields-pair"><label><span data-concept-label>Concepto</span><input name="concept" placeholder="Café" required maxlength="100"></label>
+<label data-category>Categoría<select name="category"></select></label></div>
+<div class="fields-pair"><label>Medio de pago<select name="method"><option value="">Sin especificar</option></select></label>
+<label><span data-account-label>Cuenta o tarjeta (opcional)</span><input name="account" placeholder="Ej.: Santander, Visa" maxlength="64"></label></div>
+<p class="note" data-payment-note hidden>Este pago queda aparte del total de gastos.</p>
+</div></template>
+</body></html>

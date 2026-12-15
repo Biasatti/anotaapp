@@ -155,8 +155,11 @@ function parse(text, {profiles=[], today}={}) {
    const right=clean(after.replace(/^\s*(?:pesos?\b|ars\b)\s*/i,''));
    const left=clean(before.replace(/\babon[ée]\b/iu,'pagué')).replace(/^(?:gast[ée]|pagu[ée]|compr[ée])$/iu,'');
    const f=fold(subject);
-   const targetMatch=matchCard(right||left,profiles);
-   const target=cardTarget.test(fold(right))?right:cardTarget.test(fold(left))?left:'';
+   // Recognize "del resumen de Visa", but don't treat a service bill as a card payment.
+   const summaryTarget=[right,left].find(t=>/^del\s+resumen\b/i.test(t)
+     && (matchCard(t,profiles).card || known(fold(t),cards)))||'';
+   const target=summaryTarget||[right,left].find(t=>cardTarget.test(fold(t)))||'';
+   const targetMatch=matchCard(target||right||left,profiles);
    const directCard=target&&!/\btarjeta\s+(?:de\s+)?(?:regalo|sube)\b/.test(f);
    const isSettlement=!!(directCard&&(/\b(?:pague|abone|liquide)\b/.test(f)||/\b(?:pago\s+(?:de|del)|resumen|saldo)\b/.test(f))&&!/\b(?:costo|comision|interes|mantenimiento)\b/.test(f));
    const sourceMatch=matchCard(source,profiles);

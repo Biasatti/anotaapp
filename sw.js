@@ -1,7 +1,7 @@
 'use strict';
 const PREFIX='anota:'+self.registration.scope+':';
-const CACHE=PREFIX+'v2';
-const STATIC=['./index.html','./style.css?v=2','./parser.js?v=2','./app.js?v=2','./manifest.webmanifest','./icons/icon-192.png','./icons/icon-512.png','./icons/icon-maskable.png','./icons/apple-touch-icon.png'];
+const CACHE=PREFIX+'v3';
+const STATIC=['./index.html','./style.css?v=3','./parser.js?v=3','./app.js?v=3','./manifest.webmanifest','./icons/icon-192.png','./icons/icon-512.png','./icons/icon-maskable.png','./icons/apple-touch-icon.png'];
 const entries=STATIC.map(x=>new URL(x,self.registration.scope).href);
 self.addEventListener('install',e=>e.waitUntil(caches.open(CACHE).then(c=>c.addAll(entries.map(url=>new Request(url,{cache:'reload'})))).then(()=>self.skipWaiting())));
 self.addEventListener('activate',e=>e.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(k=>k.startsWith(PREFIX)&&k!==CACHE).map(k=>caches.delete(k)))).then(()=>self.clients.claim())));

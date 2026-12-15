@@ -23,3 +23,10 @@ body.panel-open{overflow:hidden}button:disabled{opacity:.49;cursor:default}
 .panel [hidden]{display:none!important}
 .payments-summary{border-top:1px solid #241b2d38;margin-top:9px;padding-top:7px;font-size:.78rem;font-weight:720}
 .fields [data-category][hidden]+label{grid-column:1/-1}
+
+.capture-tools{display:flex;gap:8px;flex-wrap:wrap}
+.card-row{display:flex;align-items:center;justify-content:space-between;gap:8px;border-bottom:1px solid var(--line);padding:8px 0}
+.card-row span{min-width:0}
+.review-box{border-left:3px solid #ffba8c;padding-left:8px;margin-top:7px}
+.review-box .review-line{display:flex;align-items:center;min-height:38px;gap:7px}
+.panel .review-line input[type=checkbox]{accent-color:#e3ff89;width:20px;height:20px;flex:none;margin:0}

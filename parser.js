@@ -58,7 +58,7 @@ function clean(s){
  .trim().slice(0,100);
 }
 const methods={
- cash:'Efectivo', debit:'Débito', credit:'Crédito', card:'Tarjeta',
+ cash:'Efectivo', debit:'Débito', credit:'Crédito', prepaid:'Prepaga', card:'Tarjeta',
  account:'Dinero en cuenta', transfer:'Transferencia', wallet:'Billetera / QR', other:'Otro'
 };
 const cards=[
@@ -81,6 +81,7 @@ function payment(raw, isSettlement){
  else if(/\btransfer(?:encia|i|ir|ido)\b/.test(t))method='transfer';
  else if(/\bdebito\b/.test(t))method='debit';
  else if(/\bcredito\b/.test(t))method='credit';
+ else if(/\bprepaga\b/.test(t))method='prepaid';
  else if(/\b(?:(?:dinero|plata|saldo|fondos)\s+(?:en\s+(?:la\s+)?|de\s+(?:la\s+)?)?cuenta|desde\s+(?:mi\s+|la\s+)?cuenta|(?:mi|la)\s+cuenta|cuenta\s+(?:de|del|bancaria)|saldo|caja de ahorro)\b/.test(t))method='account';
  else if(card||/\btarjeta\b/.test(t))method='card';
  else if(/\b(?:qr|billetera)\b/.test(t)||source&&['Mercado Pago','Ualá','MODO','Cuenta DNI'].includes(source))method='wallet';
@@ -94,8 +95,25 @@ function payment(raw, isSettlement){
 const cardWord='(?:visa|master\\s*card|master|american express|amex|naranja(?: x)?|cabal)';
 const cardTarget=new RegExp('^(?:(?:la|mi|el)\\s+)?(?:(?:resumen|saldo|factura)\\b|tarjeta(?:\\s+(?:de\\s+)?credito)?\\b|'+cardWord+'\\b)');
 const paySuffix=/\s+(?:(?:y\s+)?(?:pagu[ée]|abon[ée])\s+(?:con|en)(?=\s)|con(?=\s)|(?:y\s+)?(?:pagu[ée]|abon[ée])\s+desde(?=\s)|desde(?=\s+(?:mi|la|una|cuenta))|en(?=\s+efectivo\b)|por(?=\s+transferencia\b))\s+/iu;
-function parse(text) {
+const normalizeCard=s=>fold(s).replace(/\bamerican express\b/g,'amex').replace(/\bmaster\s+card\b/g,'mastercard')
+ .replace(/\b(?:de|del|la|el)\b/g,' ').replace(/[^a-z0-9]+/g,' ').trim().replace(/\s+/g,' ');
+function matchCard(text, profiles){
+ const target=' '+normalizeCard(text)+' ';
+ const matches=profiles.filter(c=>target.includes(' '+normalizeCard(c.name)+' ')).sort((a,b)=>normalizeCard(b.name).length-normalizeCard(a.name).length);
+ if(!matches.length)return {card:null,conflict:false};
+ const first=normalizeCard(matches[0].name);
+ if(matches.some(c=>!(' '+first+' ').includes(' '+normalizeCard(c.name)+' ')))return {card:null,conflict:true};
+ return {card:matches[0],conflict:false};
+}
+const dateOffset={hoy:0,ayer:-1,anteayer:-2};
+function relative(anchor,offset){
+ const base=anchor?new Date(anchor+'T12:00:00'):new Date();
+ base.setDate(base.getDate()+offset);
+ return [base.getFullYear(),String(base.getMonth()+1).padStart(2,'0'),String(base.getDate()).padStart(2,'0')].join('-');
+}
+function parse(text, {profiles=[], today}={}) {
  const result=[], skipped=[];
+ let date=relative(today,0);
  const normalized=spoken(String(text).replace(/[\u00a0\u202f]/g,' ').slice(0,1000));
  const clauses=normalized.split(/\n|;|,\s+|[.!?]\s+|\s+(?:y\s+(?:despu[eé]s\s+)?|despu[eé]s\s+|adem[aá]s\s+)(?!(?:(?:pagu[ée]|abon[ée])\s+)?(?:con|en\s+efectivo|desde|por\s+transferencia)\b)(?=[^,;\n.!?]*(?:\d|\$))/iu);
  for(let i=0;i<clauses.length;i++){
@@ -103,10 +121,26 @@ function parse(text) {
    if(!clause)continue;
    if(/^\s*(?:y\s+)?(?:pagu[ée]\s+|abon[ée]\s+)?(?:con|en\s+efectivo|desde)\b/iu.test(clauses[i+1]||''))clause+=' '+clauses[++i].trim();
    if(/(?:\busd\b|\bus\s*\$|\bu\$s|d[oó]lares?|\beur\b|euros?|€)/i.test(clause)){skipped.push(clause);continue;}
+   const timing=[...fold(clause).matchAll(/\b(hoy|ayer|anteayer)\b/g)].map(x=>x[0]);
+   if(timing.length)date=relative(today,dateOffset[timing[0]]);
    const marker=paySuffix.exec(clause);
-   const subject=marker?clause.slice(0,marker.index):clause;
+   let subject=marker?clause.slice(0,marker.index):clause;
+   const installments=/\b(?:en|a)\s+(?:\d+|una|un|dos|tres|cuatro|cinco|seis|siete|ocho|nueve)\s+cuotas?\b/giu;
+   const hasInstallments=Boolean(subject.match(installments));
+   subject=subject.replace(installments,' ').replace(/\b(?:hoy|ayer|anteayer)\b/giu,' ').replace(/\s+/g,' ').trim();
    let source=marker?clause.slice(marker.index+marker[0].length).trim():'';
+   source=source.replace(/\b(?:hoy|ayer|anteayer)\s*$/iu,'').trim();
    if(marker && /\bdesde\s+$/i.test(marker[0]))source='desde '+source;
+   // A bare amount followed by a payment method after an unlabelled purchase
+   // may be one piece of a split payment, not a second purchase.
+   const bare=/^\s*(?:\$\s*)?\d(?:[\d., ]*\d)?\s*(?:pesos?|ars|lucas?)?\s*$/iu.test(subject);
+   if(bare&&source&&result.length){
+     const prev=result[result.length-1];
+     if(prev.kind==='expense'&&!prev.method){
+       prev.uncertain=true;prev.review='Parece un pago dividido. Confirmá el total y cargá cada parte por separado si querés guardar ambos medios.';
+       prev.split=true;continue;
+     }
+   }
    const m=[...subject.matchAll(digits)];
    if(!m.length){skipped.push(clause);continue;}
    const explicit=m.filter(hit=>/^\s*(?:pesos?|ars|lucas?)\b/i.test(subject.slice(hit.index+hit[0].length)));
@@ -119,20 +153,32 @@ function parse(text) {
    if(slang)after=after.slice(slang[0].length);
    const before=subject.slice(0,lead.index).replace(/(?:\bARS|\$)\s*$/i,'');
    const right=clean(after.replace(/^\s*(?:pesos?\b|ars\b)\s*/i,''));
-   const left=clean(before.replace(/\babon[ée]\b/iu,'pagué'));
-   const f=fold(subject), target=cardTarget.test(fold(right))?right:cardTarget.test(fold(left))?left:'';
+   const left=clean(before.replace(/\babon[ée]\b/iu,'pagué')).replace(/^(?:gast[ée]|pagu[ée]|compr[ée])$/iu,'');
+   const f=fold(subject);
+   const targetMatch=matchCard(right||left,profiles);
+   const target=cardTarget.test(fold(right))?right:cardTarget.test(fold(left))?left:'';
    const directCard=target&&!/\btarjeta\s+(?:de\s+)?(?:regalo|sube)\b/.test(f);
    const isSettlement=!!(directCard&&(/\b(?:pague|abone|liquide)\b/.test(f)||/\b(?:pago\s+(?:de|del)|resumen|saldo)\b/.test(f))&&!/\b(?:costo|comision|interes|mantenimiento)\b/.test(f));
-   let concept=isSettlement?(known(fold(target),cards) || (target.length?target:'Tarjeta')):right||left;
-   if(isSettlement && /^tarjeta$/iu.test(concept))concept='Tarjeta';
+   const sourceMatch=matchCard(source,profiles);
+   const profile=(isSettlement?targetMatch:sourceMatch).card;
+   const card=profile?.name||'';
+   const concept=isSettlement?(card||known(fold(target),cards)||target||'Tarjeta'):right||left;
    const metadata=payment(source,isSettlement);
-   // If a payment detail contains another unseparated amount, ask for review.
+   // If an explicit method conflicts, keep it visible but require review.
+   const conflict=!isSettlement&&profile&&metadata.method&&methods[metadata.method]&&
+     /\b(?:efectivo|transferencia|credito|debito|prepaga)\b/.test(fold(source))&&metadata.method!==profile.type;
+   if(profile&&!isSettlement&&!conflict){metadata.method=profile.type;metadata.account='';}
    const unclearSource=source&&[...source.matchAll(digits)].length>0&&!/\b(?:terminada|terminacion|ultimos)\b/.test(fold(source));
-   result.push({concept,cents,category:isSettlement?'Otros':category(concept),kind:isSettlement?'cardPayment':'expense',...metadata,uncertain:!concept||m.length>1||!!unclearSource});
+   const amountsUnclear=m.length>1||!!unclearSource;
+   const review=hasInstallments?'Detecté cuotas. Confirmá el importe total de la compra; no se programan cuotas futuras.'
+    :amountsUnclear?'Hay más de un número. Confirmá cuál es el monto antes de guardar.'
+    :conflict||targetMatch.conflict||sourceMatch.conflict?'No pude determinar el medio o la tarjeta. Revisá los datos antes de guardar.'
+    :timing.length>1?'Hay más de una referencia de fecha. Confirmá el día antes de guardar.':'';
+   result.push({concept,cents,category:isSettlement?'Otros':category(concept),kind:isSettlement?'cardPayment':'expense',...metadata,card,date,review,uncertain:!concept||!!review});
  }
  return {rows:result,skipped};
 }
-const api={amount,parse,category,categories,methods};
+const api={amount,parse,category,categories,methods,normalizeCard};
 if(typeof module!=='undefined'&&module.exports) module.exports=api;
 else root.GastosParser=api;
 })(globalThis);

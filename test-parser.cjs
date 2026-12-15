@@ -24,3 +24,21 @@ for(const [s,expected] of [
 ])assert.deepEqual(parse(s).rows.map(x=>x.cents),expected,s);
 assert.equal(amount('1.234,50'),123450);
 console.log('Parser: 19 checks passed.');
+const opts={today:'2026-01-01',profiles:[
+ {name:'Visa Santander',type:'credit'},{name:'Amex Santander',type:'credit'},
+ {name:'Lemon',type:'prepaid'},{name:'Velo',type:'debit'}
+]};
+function testNew(text,expected){
+ const result=parse(text,opts);assert.equal(result.rows.length,expected.length,text);
+ expected.forEach((r,i)=>Object.entries(r).forEach(([k,v])=>assert.equal(result.rows[i][k],v,text+' '+k)));
+}
+testNew('ayer compré zapatillas por 120 mil en 3 cuotas con Visa Santander',[{date:'2025-12-31',cents:12000000,card:'Visa Santander',method:'credit',uncertain:true}]);
+testNew('pagué 500 lucas de tarjeta Visa de Santander con plata en cuenta de Santander',[{kind:'cardPayment',card:'Visa Santander',account:'Santander',method:'account',cents:50000000}]);
+testNew('pagué 1500 en un café con American Express de Santander',[{card:'Amex Santander',method:'credit'}]);
+testNew('ayer gasté 2000 en súper con Lemon y hoy 800 en bondi con Velo',[{card:'Lemon',method:'prepaid',date:'2025-12-31'},{card:'Velo',method:'debit',date:'2026-01-01'}]);
+testNew('gasté 30 lucas en el súper, 10 en efectivo y 20 con débito',[{cents:3000000,uncertain:true,split:true}]);
+testNew('anteayer gasté 2300 en bondi',[{date:'2025-12-30'}]);
+testNew('gasté 6000 en almuerzo con la Visa',[{card:'',method:'card'}]);
+testNew('gasté 500 en el súper con Lemon y Velo',[{card:'',uncertain:true}]);
+testNew('gasté 500 en el súper con débito Visa Santander',[{card:'Visa Santander',method:'debit',uncertain:true}]);
+console.log('v3: 9 profile, date and amount scenarios passed.');

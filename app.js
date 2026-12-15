@@ -1,8 +1,9 @@
 'use strict';
 const $ = id=>document.getElementById(id);
-const {parse,amount,categories,methods}=GastosParser;
+const {parse,amount,categories,methods,normalizeCard}=GastosParser;
 const ledgerKey='anota.ledger.v1';
 const skinKey='anota.skin.v1';
+const cardKey='anota.cards.v1';
 const peso=new Intl.NumberFormat('es-AR',{style:'currency',currency:'ARS',minimumFractionDigits:0,maximumFractionDigits:2});
 const format=n=>peso.format(n/100);
 const dec=new Intl.NumberFormat('es-AR',{maximumFractionDigits:2});
@@ -14,8 +15,8 @@ const total=rows=>rows.reduce((sum,r)=>sum+r.cents,0);
 const kindOf=r=>r.kind==='cardPayment'?'cardPayment':'expense';
 const isPayment=r=>kindOf(r)==='cardPayment';
 const expenseTotal=rows=>total(rows.filter(r=>!isPayment(r)));
-const cleanRecord=({id,concept,cents,category,date,created,kind,method,account})=>({
- id,concept,cents,category,date,created,kind:kind??'expense',method:method??'',account:account??''
+const cleanRecord=({id,concept,cents,category,date,created,kind,method,account,card})=>({
+ id,concept,cents,category,date,created,kind:kind??'expense',method:method??'',account:account??'',card:card??''
 });
 const palettes=[
  ['#f36851','#a83173','#30135b','#ffb77e'], ['#b3d830','#2d865a','#142f41','#ecf68f'],
@@ -40,7 +41,24 @@ document.addEventListener('visibilitychange',()=>{
  else if(lastHidden && Date.now()-lastHidden>900 && !document.querySelector('dialog[open]') && !session)palette();
 });
 window.addEventListener('pageshow', e=>{if(e.persisted)palette();});
-let expenses=[],storageProblem=false,readBlocked=false;
+let expenses=[],storageProblem=false,readBlocked=false,profiles=[];
+const cardTypes=['credit','debit','prepaid'];
+const cardMethods=new Set([...cardTypes,'card']);
+const profileNamesMatch=(a,b)=>normalizeCard(a)===normalizeCard(b);
+const validName=n=>typeof n==='string'&&n===n.trim()&&n.length<=48&&/[\p{L}]/u.test(n)&&normalizeCard(n).length>=2&&
+ n.replace(/\D/g,'').length<12&&!/[\r\n\t]/.test(n);
+const validProfile=c=>!!c&&validName(c.name)&&cardTypes.includes(c.type);
+let cardsReadBlocked=false;
+try{
+ const saved=JSON.parse(localStorage.getItem(cardKey)??'[]');
+ if(!Array.isArray(saved)||saved.length>40||saved.some(c=>!validProfile(c)))throw new Error();
+ profiles=saved;
+}catch{cardsReadBlocked=true;}
+function persistProfiles(next){
+ if(cardsReadBlocked)return false;
+ try{localStorage.setItem(cardKey,JSON.stringify(next));profiles=next;return true;}catch{return false;}
+}
+
 try{
  const raw=localStorage.getItem(ledgerKey);
  if(raw){
@@ -56,7 +74,7 @@ function valid(r){
  /^\d{4}-\d{2}-\d{2}$/.test(r.date) && !isNaN(new Date(r.date+'T12:00:00').getTime()) &&
  Number.isFinite(r.created) && (r.kind===undefined||r.kind==='expense'||r.kind==='cardPayment') &&
  (r.method===undefined||r.method===''||Object.hasOwn(methods,r.method)) &&
- (r.account===undefined||(typeof r.account==='string' && r.account.length<=64));
+ (r.account===undefined||(typeof r.account==='string' && r.account.length<=64)) && (r.card===undefined||r.card===''||validName(r.card));
 }
 function persist(next){
  try{
@@ -88,6 +106,15 @@ function makeFields(data, target){
  const frag=$('fieldsTemplate').content.cloneNode(true);
  const c=frag.querySelector('[name=concept]'), a=frag.querySelector('[name=amount]'), k=frag.querySelector('[name=category]');
  const kind=frag.querySelector('[name=kind]'), method=frag.querySelector('[name=method]'), account=frag.querySelector('[name=account]');
+ const card=frag.querySelector('[name=card]'), cardLabel=frag.querySelector('[data-card-label]');
+ const date=frag.querySelector('[name=date]'), reviewed=frag.querySelector('[name=reviewed]'), reviewBox=frag.querySelector('[data-review-box]');
+ date.value=data?.date??day();date.max=day();
+ if(data?.uncertain){
+   reviewBox.hidden=false;
+   frag.querySelector('[data-review-message]').textContent=data.review || 'Revisá lo que entendí antes de guardar.';
+   reviewed.required=true;
+ }
+ fillCardSelect(card,data?.card??'');
  const conceptLabel=frag.querySelector('[data-concept-label]'), accountLabel=frag.querySelector('[data-account-label]');
  const categoryLabel=frag.querySelector('[data-category]'), paymentNote=frag.querySelector('[data-payment-note]');
  kind.value=kindOf(data??{});Object.entries(methods).forEach(([v,t])=>method.add(new Option(t,v)));
@@ -99,8 +126,21 @@ function makeFields(data, target){
    accountLabel.textContent=paying?'Cuenta de origen (opcional)':'Cuenta o tarjeta (opcional)';
    account.placeholder=paying?'Ej.: Santander':'Ej.: Santander, Visa';
    categoryLabel.hidden=paying;k.disabled=paying;paymentNote.hidden=!paying;
+   cardLabel.hidden=!card.value&&!profiles.length;
+   cardLabel.firstChild.textContent=paying?'Tarjeta pagada (guardada)':'Tarjeta guardada';
  }
  kind.onchange=syncKind;syncKind();
+ card.onchange=()=>{
+   const chosen=profiles.find(x=>x.name===card.value);
+   if(kind.value==='expense'&&chosen)method.value=chosen.type;
+   if(kind.value==='cardPayment'&&card.value)c.value=card.value;
+   c.setCustomValidity('');syncKind();
+ };
+ method.onchange=()=>{
+   if(kind.value==='expense'&&!cardMethods.has(method.value))card.value='';
+   syncKind();
+ };
+
  addOptions(k);c.value=data?.concept??'';a.value=data?.cents?dec.format(data.cents/100):'';k.value=data?.category??'Otros';
  c.onchange=()=>{if(kind.value==='expense'&&k.value==='Otros')k.value=GastosParser.category(c.value);};
  a.oninput=()=>a.setCustomValidity('');
@@ -115,15 +155,19 @@ function addDraft(data){
 function readFields(node){
  const c=node.querySelector('[name=concept]'), a=node.querySelector('[name=amount]');
  const concept=c.value.trim(), cents=amount(a.value);
+ const date=node.querySelector('[name=date]').value;
+ const reviewed=node.querySelector('[name=reviewed]');
+ if(reviewed.required&&!reviewed.checked){reviewed.reportValidity();return null;}
+ if(!date||date>day()){node.querySelector('[name=date]').reportValidity();return null;}
  if(!concept){c.setCustomValidity('Escribí un concepto.');c.reportValidity();return null;}
  if(cents===null){a.setCustomValidity('Ingresá un monto positivo en pesos. Ejemplo: 8.500,50.');a.reportValidity();return null;}
  const kind=node.querySelector('[name=kind]').value;
  return {concept,cents,kind,category:kind==='cardPayment'?'Otros':node.querySelector('[name=category]').value,
-   method:node.querySelector('[name=method]').value,account:node.querySelector('[name=account]').value.trim()};
+   date,card:node.querySelector('[name=card]').value,method:node.querySelector('[name=method]').value,account:node.querySelector('[name=account]').value.trim()};
 }
 function detect(){
  const text=$('utterance').value.trim();
- const {rows,skipped}=parse(text);
+ const {rows,skipped}=parse(text,{profiles,today:day()});
  $('drafts').replaceChildren();
  rows.slice(0,20).forEach(addDraft);
  if(!rows.length)addDraft();
@@ -148,16 +192,62 @@ $('saveForm').onsubmit=e=>{
  const data=[...$('drafts').children].map(readFields);
  if(data.some(x=>!x))return;
  const now=Date.now();
- if(!persist(expenses.concat(data.map((x,i)=>({...x,id:uid(),date:day(),created:now+i}))))){
+ if(!persist(expenses.concat(data.map((x,i)=>({...x,id:uid(),created:now+i}))))){
    $('parseStatus').textContent='No pude guardar en este navegador. No se confirmó ningún movimiento.';return;
  }
  $('capture').close();toast(data.length===1?(isPayment(data[0])?'Pago de tarjeta guardado.':'Gasto guardado.'):data.length+' movimientos guardados.');
 };
 addOptions($('filter'),true);
 const rowsFor=(p,k='',type='')=>expenses.filter(r=>(!type||kindOf(r)===type)&&(!k||(!isPayment(r)&&r.category===k))&&(p==='all'||(p==='today'?r.date===day():r.date.slice(0,7)===day().slice(0,7)))).sort((a,b)=>b.date.localeCompare(a.date)||b.created-a.created);
-const filteredRows=()=>rowsFor($('period').value,$('filter').disabled?'':$('filter').value,$('kindFilter').value);
+const filteredRows=()=>rowsFor($('period').value,$('filter').disabled?'':$('filter').value,$('kindFilter').value)
+ .filter(r=>!$('cardFilter').value||r.card===$('cardFilter').value);
+function fillCardSelect(select,old=''){
+ const names=new Set(profiles.map(x=>x.name));
+ if(old)names.add(old);
+ select.replaceChildren(new Option('Sin especificar',''));
+ names.forEach(n=>select.add(new Option(n,n)));
+ select.value=old;
+}
+function syncCards(){
+ document.querySelectorAll('select[name=card]').forEach(select=>{
+   fillCardSelect(select,select.value);select.closest('label').hidden=!profiles.length&&!select.value;
+ });
+}
+function renderCardList(){
+ const list=$('cardsList');list.replaceChildren();
+ if(!profiles.length){const p=document.createElement('p');p.className='note';p.textContent='Todavía no guardaste tarjetas.';list.append(p);}
+ profiles.forEach((c,i)=>{
+   const row=document.createElement('div'),txt=document.createElement('span'),b=document.createElement('button');
+   row.className='card-row';txt.textContent=c.name+' · '+methods[c.type];b.type='button';b.className='secondary';b.textContent='Quitar';b.setAttribute('aria-label','Quitar '+c.name);
+   b.onclick=()=>{
+     if(!confirm('¿Quitar '+c.name+' de Mis tarjetas? No cambia los movimientos anteriores.'))return;
+     if(!persistProfiles(profiles.filter((_,j)=>j!==i))){$('cardsStatus').textContent='No pude guardar el cambio.';return;}
+     renderCardList();syncCards();render();$('cardsStatus').textContent='Tarjeta quitada. Tu historial sigue igual.';
+   };
+   row.append(txt,b);list.append(row);
+ });
+}
+document.querySelectorAll('[data-cards]').forEach(b=>b.onclick=()=>{
+ if(session)finish(session,true);
+ $('cardsStatus').textContent=cardsReadBlocked?'No se pudo leer la lista de tarjetas.':'';
+ renderCardList();open('cards');
+});
+$('cardForm').onsubmit=e=>{
+ e.preventDefault();
+ const input=$('newCardName'),name=input.value.trim().replace(/\s+/g,' '),type=$('newCardType').value;
+ if(!validName(name)||!cardTypes.includes(type)){$('cardsStatus').textContent='Usá un nombre corto sin el número de la tarjeta.';return;}
+ if(profiles.some(c=>profileNamesMatch(c.name,name))){$('cardsStatus').textContent='Ya existe una tarjeta con ese nombre.';return;}
+ if(profiles.length>=40){$('cardsStatus').textContent='Podés guardar hasta 40 tarjetas.';return;}
+ if(!persistProfiles([...profiles,{name,type}])){$('cardsStatus').textContent='No pude guardar la tarjeta en este navegador.';return;}
+ input.value='';renderCardList();syncCards();render();$('cardsStatus').textContent=name+' guardada.';
+};
 function render(){
  const onlyPayments=$('kindFilter').value==='cardPayment';
+ const cardFilter=$('cardFilter'), lastCard=cardFilter.value;
+ const options=[...new Set([...profiles.map(c=>c.name),...expenses.map(r=>r.card).filter(Boolean)])];
+ cardFilter.replaceChildren(new Option('Todas',''));options.forEach(n=>cardFilter.add(new Option(n,n)));
+ cardFilter.value=options.includes(lastCard)?lastCard:'';
+ $('cardFilterGroup').hidden=!options.length;
  $('filter').disabled=onlyPayments;$('categoryFilter').hidden=onlyPayments;
  const month=rowsFor('month'), rows=filteredRows(), payments=rows.filter(isPayment);
  const paymentsLine=$('paymentsSummary');
@@ -185,27 +275,27 @@ function render(){
    const b=document.createElement('button');b.type='button';b.className='expense';
    const meta=document.createElement('span'), title=document.createElement('strong'), detail=document.createElement('small'), value=document.createElement('b');
    title.textContent=isPayment(r)?'Pago de tarjeta · '+r.concept:r.concept;
-   const paymentDetail=[methods[r.method],r.account].filter(Boolean).join(' · ');
+   const paymentDetail=[methods[r.method],!isPayment(r)?r.card:'',r.account].filter(Boolean).join(' · ');
    detail.textContent=[!isPayment(r)?r.category:'',paymentDetail,dateFmt.format(new Date(r.date+'T12:00:00'))].filter(Boolean).join(' · ');
    value.textContent=format(r.cents);meta.append(title,detail);b.append(meta,value);
    b.onclick=()=>editExpense(r);list.append(b);
  });
  $('csv').disabled=!rows.length;
 }
-$('period').onchange=render;$('filter').onchange=render;$('kindFilter').onchange=render;
+$('period').onchange=render;$('filter').onchange=render;$('kindFilter').onchange=render;$('cardFilter').onchange=render;
 $('ledgerButton').onclick=()=>{if(session)finish(session,true);render();open('ledger');};
 let startY=null;
 $('ledgerButton').addEventListener('touchstart',e=>{startY=e.changedTouches[0]?.clientY;},{passive:true});
 $('ledgerButton').addEventListener('touchend',e=>{if(startY!==null&&startY-e.changedTouches[0]?.clientY>28)$('ledgerButton').click();startY=null;},{passive:true});
 let editing='';
 function editExpense(r){
- editing=r.id;$('editFields').replaceChildren();makeFields(r,$('editFields'));$('editDate').value=r.date;$('editDate').max=day();open('editor');
+ editing=r.id;$('editFields').replaceChildren();makeFields(r,$('editFields'));open('editor');
 }
 $('editForm').onsubmit=e=>{
  e.preventDefault();
  const data=readFields($('editFields'));
  if(!data)return;
- if(!persist(expenses.map(r=>r.id===editing?{...r,...data,date:$('editDate').value}:r))){alert('No se pudieron guardar los cambios.');return;}
+ if(!persist(expenses.map(r=>r.id===editing?{...r,...data}:r))){alert('No se pudieron guardar los cambios.');return;}
  $('editor').close();toast('Cambios guardados.');
 };
 $('deleteExpense').onclick=()=>{
@@ -222,15 +312,15 @@ function download(text,mime,name){
 function csvField(s){s=String(s);if(/^[\s]*[=+\-@]|^[\t\r\n]/.test(s))s="'"+s;return '"'+s.replaceAll('"','""')+'"';}
 $('csv').onclick=()=>{
  const rows=filteredRows();
- const lines=[['Fecha','Concepto','Categoría','Monto ARS','Tipo','Medio de pago','Cuenta o tarjeta','Suma al total de gastos'],
+ const lines=[['Fecha','Concepto','Categoría','Monto ARS','Tipo','Medio de pago','Cuenta de origen / detalle','Tarjeta guardada','Suma al total de gastos'],
    ...rows.map(r=>[r.date,r.concept,isPayment(r)?'':r.category,(r.cents/100).toFixed(2).replace('.',','),
-     isPayment(r)?'Pago de tarjeta':'Gasto',methods[r.method]??'',r.account,isPayment(r)?'No':'Sí'])];
+     isPayment(r)?'Pago de tarjeta':'Gasto',methods[r.method]??'',r.account,r.card,isPayment(r)?'No':'Sí'])];
  download('\uFEFF'+lines.map(row=>row.map(csvField).join(';')).join('\r\n'),'text/csv;charset=utf-8','anota-gastos-'+day()+'.csv');
 };
 $('aboutButton').onclick=()=>{if(session)finish(session,true);$('aboutStatus').textContent=storageProblem?'El almacenamiento no está disponible.':'';open('about');};
 $('backup').onclick=()=>{
  if(storageProblem){$('aboutStatus').textContent='No puedo respaldar datos que no se pudieron leer.';return;}
- download(JSON.stringify({format:'anota.v2',expenses},null,2),'application/json','anota-respaldo-'+day()+'.json');
+ download(JSON.stringify({format:'anota.v3',expenses,cards:profiles},null,2),'application/json','anota-respaldo-'+day()+'.json');
 };
 $('restore').onclick=()=>$('importFile').click();
 $('importFile').onchange=async e=>{
@@ -238,12 +328,21 @@ $('importFile').onchange=async e=>{
  try{
    if(f.size>3000000)throw new Error();
    const b=JSON.parse(await f.text());
-   if(!['anota.v1','anota.v2'].includes(b?.format)||!Array.isArray(b.expenses)||b.expenses.length>20000||b.expenses.some(r=>!valid(r)))throw new Error();
+   if(!['anota.v1','anota.v2','anota.v3'].includes(b?.format)||!Array.isArray(b.expenses)||b.expenses.length>20000||b.expenses.some(r=>!valid(r)))throw new Error();
+   const imported=b.cards??[];
+   if(!Array.isArray(imported)||imported.length>40||imported.some(c=>!validProfile(c)))throw new Error();
+   const restoredCards=[...profiles];
+   for(const c of imported)if(!restoredCards.some(r=>profileNamesMatch(r.name,c.name)))restoredCards.push({name:c.name,type:c.type});
+   if(restoredCards.length>40){$('aboutStatus').textContent='El respaldo supera el límite de 40 tarjetas. No se importó.';return;}
    const map=new Map(expenses.map(r=>[r.id,r]));
    b.expenses.forEach(r=>{if(!map.has(r.id))map.set(r.id,cleanRecord(r));});
    const newCount=map.size-expenses.length;
    if(!persist([...map.values()])){$('aboutStatus').textContent='No pude guardar el respaldo en este navegador. No cambié los datos.';return;}
-   $('aboutStatus').textContent=newCount?'Se incorporaron '+countText(newCount)+', sin duplicados.':'No había movimientos nuevos para incorporar.';
+   const cardsAdded=restoredCards.length-profiles.length;
+   if(cardsAdded&&!persistProfiles(restoredCards)){$('aboutStatus').textContent='Se revisaron los movimientos, pero no pude guardar las tarjetas del respaldo.';return;}
+   if(cardsAdded){syncCards();render();}
+   $('aboutStatus').textContent=(newCount?'Se incorporaron '+countText(newCount)+', sin duplicados.':'No había movimientos nuevos para incorporar.')
+    +(cardsAdded?' Tarjetas nuevas: '+cardsAdded+'.':'');
  }catch{$('aboutStatus').textContent='Ese archivo no parece ser un respaldo válido de Anotá.';}
 };
 let session=null;
